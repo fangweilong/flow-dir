@@ -4,8 +4,7 @@ import type { Drive } from '../types'
 import { WEBDAV_SCHEME } from '../paths'
 
 /**
- * The sidebar lists one expandable row per server; the drive overview keeps only real
- * drives because capacity, eject, and shell properties do not apply to a virtual root.
+ * Combine local drives and virtual roots for navigation in the sidebar and drive overview.
  */
 export function useSidebarDrives(driveList: Drive[], webdav: WebdavConnection[]): Drive[] {
   return useMemo<Drive[]>(

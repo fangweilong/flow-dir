@@ -54,6 +54,8 @@ export function driveKindLabel(t: Translate, kind: string): string {
       return t('drive.removable')
     case 'network':
       return t('drive.network')
+    case 'webdav':
+      return 'WebDAV'
     case 'cdrom':
       return t('drive.cdrom')
     case 'ramdisk':

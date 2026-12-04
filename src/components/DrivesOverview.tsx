@@ -5,7 +5,7 @@ import type { Translate } from '../i18n'
 import type { MenuPoint } from '../PaneView'
 import { FileIcon } from '../icons'
 import { driveKindLabel } from '../i18n'
-import { formatSize, isFsPath } from '../paths'
+import { formatSize, isFsPath, isWebdavPath } from '../paths'
 
 export interface DrivesOverviewProps {
   drives: Drive[]
@@ -49,7 +49,7 @@ export function DrivesOverview({
 
   const openDrive = (drive: Drive) => {
     if (!tab) return
-    if (isFsPath(drive.root)) onNavigate(tab.id, drive.root)
+    if (isFsPath(drive.root) || isWebdavPath(drive.root)) onNavigate(tab.id, drive.root)
     else onOpenTarget(drive.root)
   }
 
@@ -94,7 +94,7 @@ export function DrivesOverview({
         const unavailable = drive.kind !== 'location' && !drive.available
         return (
           <div
-            key={`${drive.kind}:${drive.name}`}
+            key={drive.root}
             data-drive={drive.root}
             onClick={() => setSelectedRoot(drive.root)}
             onDoubleClick={() => openDrive(drive)}

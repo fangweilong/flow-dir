@@ -1084,8 +1084,19 @@ impl DavClient {
         cancel: &AtomicBool,
         max_bytes: Option<u64>,
     ) -> Result<u64, ApiError> {
+        self.get_to_file_progress(rel, target, cancel, max_bytes, |_| {})
+    }
+
+    pub(crate) fn get_to_file_progress(
+        &self,
+        rel: &str,
+        target: &Path,
+        cancel: &AtomicBool,
+        max_bytes: Option<u64>,
+        mut progress: impl FnMut(u64),
+    ) -> Result<u64, ApiError> {
         let response = self.request("GET", rel, "", None)?;
-        if !(200..300).contains(&response.status) {
+        if response.status != 200 {
             return Err(status_error(response.status, "GET", rel));
         }
         let file = std::fs::File::create(target)
@@ -1094,7 +1105,7 @@ impl DavClient {
         // The cap is enforced on the body, not on PROPFIND's declared size: a server may
         // omit or under-report `getcontentlength` and still stream gigabytes.
         let cap = max_bytes.map(|limit| limit.min(usize::MAX as u64) as usize);
-        let written = response.copy_into(&mut writer, cancel, cap)?;
+        let written = response.copy_into_progress(&mut writer, cancel, cap, &mut progress)?;
         writer
             .flush()
             .map_err(|e| ApiError::from_io(&target.to_string_lossy(), &e))?;
@@ -1146,8 +1157,10 @@ impl DavClient {
                 saw_self = true;
                 continue;
             }
+            // A failed child response does not mean the collection is empty. Skipping it
+            // would report a successful copy and could delete the source during a move.
             if row.missing {
-                continue;
+                return Err(ApiError::new("NOT_FOUND", row.href_path));
             }
             let name = match row.display_name {
                 Some(name) if !name.is_empty() => name,
@@ -1298,6 +1311,16 @@ impl Response {
         cancel: &AtomicBool,
         cap: Option<usize>,
     ) -> Result<u64, ApiError> {
+        self.copy_into_progress(writer, cancel, cap, &mut |_| {})
+    }
+
+    fn copy_into_progress<W: Write>(
+        &self,
+        writer: &mut W,
+        cancel: &AtomicBool,
+        cap: Option<usize>,
+        progress: &mut impl FnMut(u64),
+    ) -> Result<u64, ApiError> {
         let mut total = 0u64;
         let mut buffer = vec![0u8; CHUNK];
         loop {
@@ -1333,6 +1356,7 @@ impl Response {
                 .write_all(&buffer[..read as usize])
                 .map_err(|e| ApiError::new("IO", e.to_string()))?;
             total += u64::from(read);
+            progress(u64::from(read));
         }
         Ok(total)
     }
@@ -1698,6 +1722,123 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn serve_once(status: &'static str, body: &'static [u8]) -> (WebdavConnection, std::thread::JoinHandle<()>) {
+        serve_responses(vec![(status, body)])
+    }
+
+    fn serve_responses(responses: Vec<(&'static str, &'static [u8])>) -> (WebdavConnection, std::thread::JoinHandle<()>) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+          for (status, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+            }
+            let header_end = request.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok()).flatten()
+            }).unwrap_or(0);
+            while request.len() < header_end + content_length {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+            }
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(body).unwrap();
+          }
+        });
+        (WebdavConnection {
+            id: "test".into(), name: "test".into(), url: format!("http://{address}/dav"),
+            username: String::new(), root: String::new(), insecure_tls: false,
+        }, thread)
+    }
+
+    #[test]
+    fn download_reports_bytes_and_rejects_no_content_response() {
+        let path = std::env::temp_dir().join(format!("flowdir-dav-download-test-{}", std::process::id()));
+        let (connection, server) = serve_once("200 OK", b"downloaded data");
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let mut progress = 0;
+        let bytes = client.get_to_file_progress("file.txt", &path, &AtomicBool::new(false), None, |n| progress += n).unwrap();
+        server.join().unwrap();
+        assert_eq!(bytes, 15);
+        assert_eq!(progress, bytes);
+        assert_eq!(std::fs::read(&path).unwrap(), b"downloaded data");
+        std::fs::remove_file(&path).unwrap();
+
+        let (connection, server) = serve_once("204 No Content", b"");
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let error = client.get_to_file("file.txt", &path, &AtomicBool::new(false), None).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.code, "WEBDAV_PROTOCOL");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn copy_operation_downloads_file_and_reports_get_failure() {
+        const STAT: &[u8] = br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/file.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>15</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let dir = std::env::temp_dir().join(format!("flowdir-dav-op-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for (status, body, expected_failures) in [("200 OK", &b"downloaded data"[..], 0), ("204 No Content", &b""[..], 1)] {
+            let (connection, server) = serve_responses(vec![
+                ("207 Multi-Status", STAT), ("207 Multi-Status", STAT),
+                ("207 Multi-Status", STAT), (status, body),
+            ]);
+            let mut settings = Settings::default();
+            settings.webdav.push(connection);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let channel = tauri::ipc::Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if value["done"] == true { tx.send(value).unwrap(); }
+                }
+                Ok(())
+            });
+            let request = crate::ops::Request {
+                op_id: "webdav-copy-test".into(), kind: "copy".into(),
+                sources: vec!["webdav://test/file.txt".into()],
+                target_dir: Some(dir.to_string_lossy().into_owned()), new_name: None,
+                new_names: None, permanent: false, overwrite: false, confirmed_protected: vec![],
+            };
+            crate::ops::start(&crate::ops::OpState::default(), request, &crate::protect::Protection::default(), None, channel, std::sync::Arc::new(settings)).unwrap();
+            let done = rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+            server.join().unwrap();
+            assert!(done["error"].is_null(), "{done}");
+            assert_eq!(done["failedCount"], expected_failures, "{done}");
+            let target = dir.join("file.txt");
+            if expected_failures == 0 {
+                assert_eq!(std::fs::read(&target).unwrap(), b"downloaded data");
+                std::fs::remove_file(target).unwrap();
+            } else {
+                assert!(!target.exists());
+                assert_eq!(done["failed"][0]["code"], "WEBDAV_PROTOCOL");
+            }
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn listing_rejects_failed_child_instead_of_reporting_empty() {
+        let xml = br#"<d:multistatus xmlns:d="DAV:">
+          <d:response><d:href>/dav/folder/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+          <d:response><d:href>/dav/folder/gone.txt</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>
+        </d:multistatus>"#;
+        let (connection, server) = serve_once("207 Multi-Status", xml);
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let error = client.list_detailed("folder", &AtomicBool::new(false)).err().expect("a failed child must fail the listing");
+        server.join().unwrap();
+        assert_eq!(error.code, "NOT_FOUND");
+    }
 
     #[test]
     fn cache_components_cannot_become_dot_segments() {

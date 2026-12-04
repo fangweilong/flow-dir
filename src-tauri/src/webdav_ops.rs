@@ -90,6 +90,7 @@ struct Runner<'a> {
     current: u32,
     name: Option<String>,
     work: u64,
+    work_total: u64,
     failed: Vec<OpFailure>,
     failed_total: u32,
     succeeded: Vec<u32>,
@@ -113,6 +114,7 @@ impl<'a> Runner<'a> {
             current: 0,
             name: None,
             work: 0,
+            work_total: 0,
             failed: Vec::new(),
             failed_total: 0,
             succeeded: Vec::new(),
@@ -191,7 +193,7 @@ impl<'a> Runner<'a> {
             total: self.total,
             name: self.name.clone(),
             work: self.work,
-            work_total: 0,
+            work_total: self.work_total,
             failed_count: self.failed_total,
             failed: Vec::new(),
             succeeded: Vec::new(),
@@ -750,8 +752,11 @@ fn transfer_remote_to_local(
     if !overwrite && dest.exists() && !(stat.is_dir && dest.is_dir()) {
         return Err(ApiError::new("EXISTS", dest.to_string_lossy().into_owned()));
     }
-    let bytes = download_tree(client, src_rel, dest, overwrite, cancel, runner)?;
-    runner.add_work(bytes);
+    // A single file has a known total; recursive and mixed batches do not.
+    if runner.total == 1 && !stat.is_dir {
+        runner.work_total = stat.size;
+    }
+    download_tree(client, src_rel, dest, overwrite, cancel, runner)?;
     if kind == Kind::Move {
         client.delete(src_rel)?;
     }
@@ -946,7 +951,9 @@ fn download_tree(
         // Stream into a sibling first: a canceled or dropped transfer must never truncate
         // an existing local file. The rename only happens after the body is complete.
         let temp = sibling_temp(local);
-        let result = client.get_to_file(rel, &temp, cancel, None);
+        let result = client.get_to_file_progress(rel, &temp, cancel, None, |bytes| {
+            runner.add_work(bytes);
+        });
         match result {
             Ok(written) => {
                 if let Err(err) = replace_file(&temp, local) {

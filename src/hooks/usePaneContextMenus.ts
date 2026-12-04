@@ -542,7 +542,7 @@ export function usePaneContextMenus({
             else openTarget(drive.root)
           },
         },
-        ...(isFsPath(drive.root)
+        ...(isFsPath(drive.root) || isWebdavPath(drive.root)
           ? [
               {
                 kind: 'item' as const,
@@ -555,6 +555,10 @@ export function usePaneContextMenus({
                   }
                 },
               },
+            ]
+          : []),
+        ...(isFsPath(drive.root)
+          ? [
               {
                 kind: 'item' as const,
                 label: t('menu.openInExplorer'),
@@ -608,7 +612,7 @@ export function usePaneContextMenus({
         label: drive.name,
         hint: driveKindLabel(t, drive.kind),
         onSelect: () =>
-          isFsPath(drive.root)
+          isFsPath(drive.root) || isWebdavPath(drive.root)
             ? navigate(tab.id, drive.root)
             : openTarget(drive.root),
       }))

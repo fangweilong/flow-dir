@@ -401,7 +401,7 @@ export default function App() {
   } = usePaneContextMenus({
     wsRef,
     listData,
-    driveList,
+    driveList: sidebarDrives,
     keys,
     t,
     lang,
@@ -604,7 +604,7 @@ export default function App() {
               keyboardDisabled={overlayOpen}
               folderSizeByTab={folderSize.byTab}
               onFolderSizeCancel={folderSize.cancel}
-              driveList={driveList}
+              driveList={sidebarDrives}
               keys={keys}
               historyEpoch={historyEpoch}
               registerPane={registerPane}
