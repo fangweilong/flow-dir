@@ -15,7 +15,7 @@
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use percent_encoding::percent_decode_str;
@@ -961,7 +961,8 @@ impl DavClient {
     /// The body goes to a sibling temporary resource first and is moved into place only
     /// after the server acknowledged the complete body. A cancel or a network failure
     /// therefore leaves the previous `rel` untouched instead of replacing it with a
-    /// half-written file; the temporary is deleted on a best-effort basis.
+    /// half-written file. Only a temporary whose upload was acknowledged is cleaned up;
+    /// a failed PUT can have an ambiguous outcome and may leave an orphan on the server.
     pub(crate) fn upload_file(
         &self,
         rel: &str,
@@ -969,18 +970,25 @@ impl DavClient {
         cancel: &AtomicBool,
         overwrite: bool,
     ) -> Result<(), ApiError> {
-        let temp = temp_upload_rel(rel);
-        if let Err(err) = self.upload_to(&temp, local, cancel, false) {
-            // A failed precondition refers to the temporary resource, not the target.
-            // It may belong to another transfer, so it must not be deleted here.
-            if err.code == "EXISTS" {
-                log::warn!(target: "flowdir::webdav", "temporary upload PUT failed precondition");
-                return Err(ApiError::new("WEBDAV_TEMP_CONFLICT", err.detail));
+        let mut temp = String::new();
+        for attempt in 0..2 {
+            temp = temp_upload_rel(rel)?;
+            match self.upload_to(&temp, local, cancel, false) {
+                Ok(()) => break,
+                Err(err) if err.code == "EXISTS" => {
+                    // The conflicting temporary may belong to someone else. Never delete it.
+                    log::warn!(target: "flowdir::webdav", "temporary upload PUT failed precondition");
+                    if attempt == 1 {
+                        return Err(ApiError::new("WEBDAV_TEMP_CONFLICT", err.detail));
+                    }
+                }
+                Err(err) => {
+                    // A failed or interrupted PUT can have an ambiguous outcome. Deleting
+                    // here could remove a resource created by another client.
+                    log::warn!(target: "flowdir::webdav", "temporary upload failed; an unconfirmed temporary resource may remain");
+                    return Err(err);
+                }
             }
-            if err.code != "WEBDAV_CONFLICT" {
-                let _ = self.delete(&temp);
-            }
-            return Err(err);
         }
         if overwrite {
             match self.stat(rel) {
@@ -1305,12 +1313,25 @@ impl DavClient {
     }
 }
 
-/// Sibling resource used while an upload is in flight. The process id and a counter keep
-/// two concurrent uploads to the same name from writing into one temporary.
-fn temp_upload_rel(rel: &str) -> String {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{rel}.flowdir-{}-{seq}.part", std::process::id())
+/// Sibling resource used while an upload is in flight. Nextcloud treats `.part` names
+/// specially even before they exist, so use a normal extension and a random name instead.
+fn temp_upload_rel(rel: &str) -> Result<String, ApiError> {
+    let mut bytes = [0u8; 16];
+    unsafe {
+        windows::Win32::Security::Cryptography::BCryptGenRandom(
+            None,
+            &mut bytes,
+            windows::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+        .ok()
+        .map_err(|e| ApiError::new("WINDOWS", format!("temporary name: {e}")))?;
+    }
+    let suffix: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let name = format!(".flowdir-upload-{suffix}.tmp");
+    Ok(match rel.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => format!("{parent}/{name}"),
+        _ => name,
+    })
 }
 
 fn fnv_u64(text: &str) -> u64 {
@@ -1849,6 +1870,78 @@ mod tests {
     }
 
     #[test]
+    fn upload_avoids_nextcloud_special_part_names() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let n = stream.read(&mut buffer).unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&buffer[..n]);
+                }
+                let end = request.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+                let headers = String::from_utf8_lossy(&request[..end]).into_owned();
+                let length = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok()).flatten()
+                }).unwrap_or(0);
+                while request.len() < end + length {
+                    let n = stream.read(&mut buffer).unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&buffer[..n]);
+                }
+                let target = headers.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+                // Nextcloud exposes a synthetic resource for .part names even if absent.
+                let status = if target.ends_with(".part") { "412 Precondition Failed" } else { "201 Created" };
+                requests.push(headers);
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+            requests
+        });
+        let path = std::env::temp_dir().join(format!("flowdir-dav-nextcloud-{}", std::process::id()));
+        std::fs::write(&path, b"test").unwrap();
+        let connection = WebdavConnection {
+            id: "test".into(), name: "test".into(), url: format!("http://{address}/dav"),
+            username: String::new(), root: String::new(), insecure_tls: false,
+        };
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let result = client.upload_file("folder/new.txt", &path, &AtomicBool::new(false), false);
+        let requests = server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        assert!(requests[0].starts_with("PUT /dav/folder/.flowdir-upload-"));
+        assert!(requests[0].lines().next().unwrap().contains(".tmp "));
+        assert!(requests[0].to_ascii_lowercase().contains("if-none-match: *"));
+        assert!(requests[1].starts_with("MOVE "));
+        assert!(requests[1].to_ascii_lowercase().contains("overwrite: f"));
+    }
+
+    #[test]
+    fn upload_retries_a_temporary_name_conflict() {
+        let first = temp_upload_rel("folder/file.txt").unwrap();
+        let second = temp_upload_rel("folder/file.txt").unwrap();
+        assert_ne!(first, second);
+        assert!(first.starts_with("folder/.flowdir-upload-"));
+        assert!(first.ends_with(".tmp"));
+        let (connection, server) = serve_responses(vec![
+            ("412 Precondition Failed", b""), ("201 Created", b""), ("201 Created", b""),
+        ]);
+        let path = std::env::temp_dir().join(format!("flowdir-dav-retry-{}", std::process::id()));
+        std::fs::write(&path, b"test").unwrap();
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let result = client.upload_file("folder/file.txt", &path, &AtomicBool::new(false), false);
+        server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn propfind_stat_does_not_confuse_an_unrelated_resource_with_the_target() {
         const OTHER: &[u8] = br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/other.txt</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
         let (connection, server) = serve_once("207 Multi-Status", OTHER);
@@ -1860,7 +1953,9 @@ mod tests {
 
     #[test]
     fn temporary_upload_precondition_is_not_a_target_conflict() {
-        let (connection, server) = serve_once("412 Precondition Failed", b"");
+        let (connection, server) = serve_responses(vec![
+            ("412 Precondition Failed", b""), ("412 Precondition Failed", b""),
+        ]);
         let path = std::env::temp_dir().join(format!("flowdir-dav-temp-precondition-{}", std::process::id()));
         std::fs::write(&path, b"test").unwrap();
         let client = DavClient::new(&connection, Some("")).unwrap();
