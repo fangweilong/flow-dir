@@ -971,8 +971,13 @@ impl DavClient {
     ) -> Result<(), ApiError> {
         let temp = temp_upload_rel(rel);
         if let Err(err) = self.upload_to(&temp, local, cancel, false) {
-            // A failed precondition means the temporary name belonged to someone else.
-            if err.code != "EXISTS" {
+            // A failed precondition refers to the temporary resource, not the target.
+            // It may belong to another transfer, so it must not be deleted here.
+            if err.code == "EXISTS" {
+                log::warn!(target: "flowdir::webdav", "temporary upload PUT failed precondition");
+                return Err(ApiError::new("WEBDAV_TEMP_CONFLICT", err.detail));
+            }
+            if err.code != "WEBDAV_CONFLICT" {
                 let _ = self.delete(&temp);
             }
             return Err(err);
@@ -1227,14 +1232,16 @@ impl DavClient {
         }
         let bytes = response.read_all(MAX_XML_BYTES, &AtomicBool::new(false))?;
         let rows = parse_multistatus(&bytes)?;
-        Ok(rows
+        let requested = normalize_url_path(&self.endpoint.object(rel));
+        let row = rows
             .into_iter()
-            .find(|row| !row.missing)
-            .map(|row| RemoteStat {
-                is_dir: row.is_dir,
-                size: row.size,
-                mtime: row.mtime,
-            }))
+            .find(|row| normalize_url_path(&row.href_path) == requested)
+            .ok_or_else(|| ApiError::new("WEBDAV_PROTOCOL", self.rel_url(rel)))?;
+        Ok((!row.missing).then_some(RemoteStat {
+            is_dir: row.is_dir,
+            size: row.size,
+            mtime: row.mtime,
+        }))
     }
 
     pub(crate) fn mkdir(&self, rel: &str) -> Result<(), ApiError> {
@@ -1288,7 +1295,7 @@ impl DavClient {
         match response.status {
             200 | 201 | 204 => Ok(()),
             404 => Err(ApiError::new("NOT_FOUND", self.rel_url(from))),
-            412 => Err(ApiError::new("EXISTS", self.rel_url(from))),
+            412 => Err(status_error(412, verb, from)),
             _ => Err(status_error(response.status, verb, from)),
         }
     }
@@ -1453,10 +1460,10 @@ fn pick_scheme(challenge: &str) -> Option<WINHTTP_CREDS_AUTHSCHEME> {
 }
 
 fn status_error(status: u32, verb: &str, rel: &str) -> ApiError {
-    if status == 423 {
-        // Paths and server response bodies may contain private data; the verb identifies
-        // which step encountered the lock without recording either.
-        log::warn!(target: "flowdir::webdav", "server returned HTTP 423 for {verb}");
+    if matches!(status, 409 | 412 | 423) {
+        // Paths and server response bodies may contain private data; method and status
+        // identify the failing step without recording either.
+        log::warn!(target: "flowdir::webdav", "server returned HTTP {status} for {verb}");
     }
     let code = match status {
         401 => "WEBDAV_AUTH",
@@ -1467,7 +1474,9 @@ fn status_error(status: u32, verb: &str, rel: &str) -> ApiError {
         423 => "WEBDAV_LOCKED",
         404 => "NOT_FOUND",
         405 | 501 => "BAD_VERB",
-        409 | 412 => "EXISTS",
+        // 409 can also mean a missing parent or another server-side path conflict.
+        409 => "WEBDAV_CONFLICT",
+        412 => "EXISTS",
         413 => "FILE_TOO_LARGE",
         507 => "DISK_FULL",
         400 => "INVALID_PATH",
@@ -1837,6 +1846,30 @@ mod tests {
         assert!(requests[0].to_ascii_lowercase().contains("if-none-match: *"));
         assert!(requests[1].to_ascii_lowercase().contains("overwrite: f"));
         assert!(requests[2].starts_with("DELETE "));
+    }
+
+    #[test]
+    fn propfind_stat_does_not_confuse_an_unrelated_resource_with_the_target() {
+        const OTHER: &[u8] = br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/other.txt</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let (connection, server) = serve_once("207 Multi-Status", OTHER);
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let error = client.stat("new.txt").unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.code, "WEBDAV_PROTOCOL");
+    }
+
+    #[test]
+    fn temporary_upload_precondition_is_not_a_target_conflict() {
+        let (connection, server) = serve_once("412 Precondition Failed", b"");
+        let path = std::env::temp_dir().join(format!("flowdir-dav-temp-precondition-{}", std::process::id()));
+        std::fs::write(&path, b"test").unwrap();
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let error = client.upload_file("file.txt", &path, &AtomicBool::new(false), false).unwrap_err();
+        server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(error.code, "WEBDAV_TEMP_CONFLICT");
+        assert_eq!(status_error(409, "PUT", "test").code, "WEBDAV_CONFLICT");
+        assert_eq!(status_error(412, "MOVE", "test").code, "EXISTS");
     }
 
     #[test]

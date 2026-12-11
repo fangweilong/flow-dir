@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "flowdir"
-version = "0.6.49"
+version = "0.6.50"
 dependencies = [
  "bzip2",
  "cab",
