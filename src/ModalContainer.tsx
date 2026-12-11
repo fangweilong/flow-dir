@@ -4,7 +4,7 @@ import type { Lang, OpKind } from './types'
 import type { Settings } from './persist'
 import type { PaneState } from './workspace'
 import type { Translate } from './i18n'
-import type { RunOpOptions } from './hooks/useFileOperations'
+import type { ConflictPromptState, RunOpOptions } from './hooks/useFileOperations'
 import type { UndoEntry } from './undo'
 import type { SyncAction } from './ComparePanel'
 import type { ProtectPromptState } from './protection'
@@ -117,6 +117,7 @@ export interface ModalContainerProps {
   deleteConfirm: DeleteConfirmState | null
   setDeleteConfirm: (d: DeleteConfirmState | null) => void
   protectPrompt: ProtectPromptState | null
+  conflictPrompt: ConflictPromptState | null
   quitBusy: number | null
   setQuitBusy: (q: number | null) => void
   quitApp: () => Promise<void>
@@ -154,6 +155,7 @@ export function ModalContainer({
   setMenu,
 
   protectPrompt,
+  conflictPrompt,
   passwordPrompt,
   setPasswordPrompt,
 
@@ -379,6 +381,22 @@ export function ModalContainer({
               setDeleteConfirm(null)
               if (pending) focusList(pending.paneId)
             }}
+          />
+        </Suspense>
+      )}
+
+      {conflictPrompt && (
+        <Suspense fallback={null}>
+          <ConfirmDialog
+            lang={lang}
+            title={t('op.conflictTitle')}
+            message={t('op.conflictMessage')}
+            items={[conflictPrompt.path]}
+            confirmLabel={t('op.overwrite')}
+            cancelLabel={t('op.skip')}
+            danger
+            onConfirm={conflictPrompt.onOverwrite}
+            onClose={conflictPrompt.onSkip}
           />
         </Suspense>
       )}

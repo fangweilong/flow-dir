@@ -814,7 +814,7 @@ fn copy_between_recursive(
     let temp = temp_path();
     let result = src
         .get_to_file(src_rel, &temp, cancel, None)
-        .and_then(|_| dst.upload_file(dst_rel, &temp, cancel));
+        .and_then(|_| dst.upload_file(dst_rel, &temp, cancel, overwrite));
     let _ = std::fs::remove_file(&temp);
     result?;
     runner.add_work(stat.size);
@@ -883,7 +883,7 @@ fn upload_tree(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         runner.label(&name);
-        client.upload_file(rel, local, cancel)?;
+        client.upload_file(rel, local, cancel, overwrite)?;
         // A file symlink reports its own (usually zero) length; the uploaded body is the
         // target's, so report that.
         Ok(std::fs::metadata(local).map(|m| m.len()).unwrap_or(meta.len()))

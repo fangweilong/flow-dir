@@ -41,7 +41,7 @@ export const drives = () => invoke<Drive[]>('drives')
 export const treeDirs = (path: string, hidden: boolean) =>
   invoke<{ names: string[]; truncated: boolean }>('tree_dirs', { path, hidden })
 /** True when the path is an existing folder; validates an address-bar edit before navigating. */
-export const pathIsDir = (path: string) => invoke<boolean>('path_is_dir', { path })
+export const pathIsDir = (path: string, strict = false) => invoke<boolean>('path_is_dir', { path, strict })
 /** Expands environment variables (%VAR%) and ~ in a path. */
 export const expandPath = (raw: string) => invoke<string>('expand_path', { raw })
 /** Repository status for the folder; empty when it is not a work tree. */

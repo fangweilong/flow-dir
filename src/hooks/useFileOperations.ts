@@ -5,9 +5,10 @@ import type { Settings } from '../persist'
 import { errorKey } from '../i18n'
 import type { Translate } from '../i18n'
 import type { SyncAction } from '../ComparePanel'
-import { notifyOp, opRetryElevated, opStart } from '../api'
+import { notifyOp, opRetryElevated, opStart, pathIsDir } from '../api'
 import { errorCode } from '../errorCode'
-import { parentPath, pathKey } from '../paths'
+import { isWebdavPath, joinPath, parentPath, pathKey } from '../paths'
+import { resolveWebdavConflicts } from '../webdavConflicts'
 import { protectionError, protectWord } from '../protection'
 import type { ProtectPromptState } from '../protection'
 import { undoEntryFor } from '../undo'
@@ -36,6 +37,8 @@ function landedMap(items: LandedItem[] | undefined, list: readonly string[]) {
   }
   return map
 }
+
+export type ConflictPromptState = { path: string; onOverwrite: () => void; onSkip: () => void }
 
 export type RunOpOptions = {
   targetDir?: string
@@ -87,6 +90,22 @@ export function useFileOperations({
     queue.shift()
     setCurrentProtectPrompt(queue[0] ?? null)
   }, [])
+
+  const [conflictPrompt, setConflictPrompt] = useState<ConflictPromptState | null>(null)
+  const conflictQueue = useRef<ConflictPromptState[]>([])
+  const askConflict = useCallback((path: string) => new Promise<boolean>((resolve) => {
+    let answered = false
+    const finish = (overwrite: boolean) => {
+      if (answered) return
+      answered = true
+      conflictQueue.current.shift()
+      setConflictPrompt(conflictQueue.current[0] ?? null)
+      resolve(overwrite)
+    }
+    const prompt = { path, onOverwrite: () => finish(true), onSkip: () => finish(false) }
+    conflictQueue.current.push(prompt)
+    if (conflictQueue.current.length === 1) setConflictPrompt(prompt)
+  }), [])
 
   const undo = useUndoHistory({ settingsRef })
   const { undoStack, redoStack, lastIrreversible, historyEpoch, pushUndo } = undo
@@ -243,7 +262,53 @@ export function useFileOperations({
               )
               options?.after?.()
               refreshPanes()
-              options?.onDone?.(false)
+              const eligible = (kind === 'copy' || kind === 'move') && !options?.overwrite &&
+                !!options?.targetDir && (isWebdavPath(options.targetDir) || sources.some(isWebdavPath))
+              const resolveConflicts = async () => {
+                const resolved = eligible ? await resolveWebdavConflicts({
+                  sources,
+                  targetDir: options!.targetDir!,
+                  failed: progress.failed,
+                  failedIndices: progress.failedIndices,
+                  isDir: (path) => pathIsDir(path, true),
+                  ask: askConflict,
+                  onTypeError: () => showToast(t('op.conflictTypeError')),
+                  overwrite: async (source, destination) => {
+                    const normalize = (path: string) => pathKey(path).replace(/\\/g, '/').replace(/\/+$/, '')
+                    const affected = [source, destination].map(normalize)
+                    const overlaps = (path: string) => {
+                      const key = normalize(path)
+                      return affected.some((item) => key === item || key.startsWith(item + '/') || item.startsWith(key + '/'))
+                    }
+                    const stale = (entry: (typeof undoStack.current)[number]) => {
+                      const paths = entry.kind === 'copy' ? entry.created : entry.kind === 'delete' ? entry.paths :
+                        entry.kind === 'move' ? entry.items.flatMap((item) => [item.from, item.to]) :
+                          entry.items.flatMap((item) => [item.path, joinPath(parentPath(item.path), item.newName)])
+                      return [...paths, ...entry.request.sources].some(overlaps)
+                    }
+                    undoStack.current = undoStack.current.filter((entry) => !stale(entry))
+                    redoStack.current = redoStack.current.filter((entry) => !stale(entry))
+                    undo.historyGen.current++
+                    undo.lastIrreversible.current = true
+                    undo.setHistoryEpoch((epoch) => epoch + 1)
+                    const succeeded = await new Promise<boolean>((resolve) => {
+                      runOp(kind, [source], {
+                        ...options,
+                        overwrite: true,
+                        record: false,
+                        onLanded: (retryLandings) => {
+                          for (const [key, value] of retryLandings) landings.set(key, value)
+                          options?.onLanded?.(landings)
+                        },
+                        onDone: resolve,
+                      })
+                    })
+                    return succeeded
+                  },
+                }) : 0
+                options?.onDone?.(resolved === failed)
+              }
+              void resolveConflicts()
               drop(denied ? 600_000 : 15000)
               return
             }
@@ -293,7 +358,7 @@ export function useFileOperations({
       }
       launch(options?.confirmedProtected)
     },
-    [pushUndo, refreshPanes, settingsRef, showToast, t],
+    [askConflict, pushUndo, refreshPanes, settingsRef, showToast, t],
   )
 
   const retryElevated = useCallback(
@@ -550,6 +615,7 @@ export function useFileOperations({
     redoStack,
     historyEpoch,
     protectPrompt,
+    conflictPrompt,
     setProtectPrompt,
     ...archiveJobs,
   }

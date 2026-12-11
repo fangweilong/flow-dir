@@ -967,13 +967,30 @@ impl DavClient {
         rel: &str,
         local: &Path,
         cancel: &AtomicBool,
+        overwrite: bool,
     ) -> Result<(), ApiError> {
         let temp = temp_upload_rel(rel);
-        if let Err(err) = self.upload_to(&temp, local, cancel) {
-            let _ = self.delete(&temp);
+        if let Err(err) = self.upload_to(&temp, local, cancel, false) {
+            // A failed precondition means the temporary name belonged to someone else.
+            if err.code != "EXISTS" {
+                let _ = self.delete(&temp);
+            }
             return Err(err);
         }
-        match self.move_to(&temp, rel, true) {
+        if overwrite {
+            match self.stat(rel) {
+                Ok(Some(target)) if target.is_dir => {
+                    let _ = self.delete(&temp);
+                    return Err(ApiError::new("EXISTS", self.rel_url(rel)));
+                }
+                Err(err) => {
+                    let _ = self.delete(&temp);
+                    return Err(err);
+                }
+                _ => {}
+            }
+        }
+        match self.move_to(&temp, rel, overwrite) {
             Ok(()) => Ok(()),
             // Lightweight servers and proxy front-ends sometimes advertise MOVE but
             // answer 405/501. The transfer/rename paths already degrade to a byte round
@@ -986,7 +1003,7 @@ impl DavClient {
                     target: "flowdir::webdav",
                     "MOVE unsupported; uploading {rel} directly"
                 );
-                let result = self.upload_to(rel, local, cancel);
+                let result = self.upload_to(rel, local, cancel, overwrite);
                 let _ = self.delete(&temp);
                 result
             }
@@ -1005,6 +1022,7 @@ impl DavClient {
         rel: &str,
         local: &Path,
         cancel: &AtomicBool,
+        overwrite: bool,
     ) -> Result<(), ApiError> {
         let size = std::fs::metadata(local)
             .map_err(|e| ApiError::from_io(&local.to_string_lossy(), &e))?
@@ -1021,7 +1039,11 @@ impl DavClient {
             if cancel.load(Ordering::Relaxed) {
                 return Err(ApiError::new("CANCELED", "upload canceled"));
             }
-            let headers = "Content-Type: application/octet-stream\r\n";
+            let headers = if overwrite {
+                "Content-Type: application/octet-stream\r\n"
+            } else {
+                "Content-Type: application/octet-stream\r\nIf-None-Match: *\r\n"
+            };
             let handle = self.open("PUT", rel, headers, None, Some(total))?;
             let mut file = std::fs::File::open(local)
                 .map_err(|e| ApiError::from_io(&local.to_string_lossy(), &e))?;
@@ -1431,6 +1453,11 @@ fn pick_scheme(challenge: &str) -> Option<WINHTTP_CREDS_AUTHSCHEME> {
 }
 
 fn status_error(status: u32, verb: &str, rel: &str) -> ApiError {
+    if status == 423 {
+        // Paths and server response bodies may contain private data; the verb identifies
+        // which step encountered the lock without recording either.
+        log::warn!(target: "flowdir::webdav", "server returned HTTP 423 for {verb}");
+    }
     let code = match status {
         401 => "WEBDAV_AUTH",
         // A remote 403 must not look like a local ACL denial: the UI offers an elevated
@@ -1761,6 +1788,70 @@ mod tests {
             id: "test".into(), name: "test".into(), url: format!("http://{address}/dav"),
             username: String::new(), root: String::new(), insecure_tls: false,
         }, thread)
+    }
+
+    #[test]
+    fn upload_does_not_replace_a_target_created_after_preflight() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for status in ["201 Created", "412 Precondition Failed", "204 No Content"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let count = stream.read(&mut buffer).unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buffer[..count]);
+                }
+                let end = request.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+                let headers = String::from_utf8_lossy(&request[..end]).into_owned();
+                let length = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok()).flatten()
+                }).unwrap_or(0);
+                while request.len() < end + length {
+                    let count = stream.read(&mut buffer).unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buffer[..count]);
+                }
+                requests.push(headers);
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+            requests
+        });
+        let path = std::env::temp_dir().join(format!("flowdir-dav-upload-test-{}", std::process::id()));
+        std::fs::write(&path, b"test").unwrap();
+        let connection = WebdavConnection {
+            id: "test".into(), name: "test".into(), url: format!("http://{address}/dav"),
+            username: String::new(), root: String::new(), insecure_tls: false,
+        };
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let error = client.upload_file("file.txt", &path, &AtomicBool::new(false), false).unwrap_err();
+        let requests = server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(error.code, "EXISTS");
+        assert!(requests[0].to_ascii_lowercase().contains("if-none-match: *"));
+        assert!(requests[1].to_ascii_lowercase().contains("overwrite: f"));
+        assert!(requests[2].starts_with("DELETE "));
+    }
+
+    #[test]
+    fn upload_refuses_to_replace_a_directory() {
+        const DIR: &[u8] = br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/file.txt</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let (connection, server) = serve_responses(vec![
+            ("201 Created", b""), ("207 Multi-Status", DIR), ("204 No Content", b""),
+        ]);
+        let path = std::env::temp_dir().join(format!("flowdir-dav-upload-dir-{}", std::process::id()));
+        std::fs::write(&path, b"test").unwrap();
+        let client = DavClient::new(&connection, Some("")).unwrap();
+        let error = client.upload_file("file.txt", &path, &AtomicBool::new(false), true).unwrap_err();
+        server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(error.code, "EXISTS");
     }
 
     #[test]

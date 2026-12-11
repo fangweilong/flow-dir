@@ -260,6 +260,7 @@ export default function App() {
     redoStack,
     historyEpoch,
     protectPrompt,
+    conflictPrompt,
     passwordPrompt,
     setPasswordPrompt,
     extractTarget,
@@ -465,6 +466,7 @@ export default function App() {
       previewExpanded ||
       quitBusy ||
       protectPrompt ||
+      conflictPrompt ||
       historyOpen,
   )
   const cyclePane = useCallback(() => {
@@ -732,6 +734,7 @@ export default function App() {
         menu={menu}
         setMenu={setMenu}
         protectPrompt={protectPrompt}
+        conflictPrompt={conflictPrompt}
         passwordPrompt={passwordPrompt}
         setPasswordPrompt={setPasswordPrompt}
         extractTarget={extractTarget}

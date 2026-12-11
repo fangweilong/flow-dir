@@ -24,6 +24,7 @@ type Props = {
   /** Structured item list for actions operating on multiple files/items. */
   items?: (string | ConfirmItem)[]
   confirmLabel: string
+  cancelLabel?: string
   danger?: boolean
   /**
    * High-risk confirmation: the user must type this text before the confirm button
@@ -52,6 +53,7 @@ export function ConfirmDialog({
   detail,
   items,
   confirmLabel,
+  cancelLabel,
   danger,
   requireText,
   yesNoShortcuts,
@@ -227,7 +229,7 @@ export function ConfirmDialog({
             onClick={onClose}
             className="rounded-lg border border-line bg-surface px-3.5 py-1.5 text-[0.75rem] font-medium text-fg transition-colors hover:bg-surface-3 active:bg-surface-2"
           >
-            {t('dialog.cancel')}
+            {cancelLabel ?? t('dialog.cancel')}
             {yesNoShortcuts && !requireText && (
               <span className="ml-1 text-[0.6875rem] opacity-60">(N)</span>
             )}

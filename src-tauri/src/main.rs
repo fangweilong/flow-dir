@@ -426,28 +426,43 @@ async fn path_is_dir(
     app: tauri::AppHandle,
     cache: tauri::State<'_, settings::SettingsCache>,
     path: String,
+    strict: Option<bool>,
 ) -> Result<bool, ApiError> {
     let settings = cache.get(&app);
     let is_dir = tauri::async_runtime::spawn_blocking(move || {
+        if strict.unwrap_or(false) {
+            if webdav::is_webdav(&path) {
+                return webdav::stat(&settings, &path)?
+                    .map(|stat| stat.is_dir)
+                    .ok_or_else(|| ApiError::new("NOT_FOUND", path));
+            }
+            if shellfs::is_shell_path(&path) {
+                return Err(ApiError::new("INVALID_PATH", path));
+            }
+            let expanded = fs::expand_path(&path);
+            let metadata = std::fs::metadata(&expanded)
+                .map_err(|err| ApiError::new("IO", err.to_string()))?;
+            if !metadata.is_file() && !metadata.is_dir() {
+                return Err(ApiError::new("INVALID_PATH", path));
+            }
+            return Ok(metadata.is_dir());
+        }
         if webdav::is_webdav(&path) {
-            return webdav::stat(&settings, &path)
+            return Ok(webdav::stat(&settings, &path)
                 .ok()
                 .flatten()
-                .is_some_and(|stat| stat.is_dir);
+                .is_some_and(|stat| stat.is_dir));
         }
         if shellfs::is_shell_path(&path) {
-            return shellfs::is_dir(&path);
+            return Ok(shellfs::is_dir(&path));
         }
         let expanded = fs::expand_path(&path);
         let p = std::path::Path::new(&expanded);
-        if p.is_dir() {
-            return true;
-        }
-        archive::is_archive_or_inner_dir(&expanded)
+        Ok(p.is_dir() || archive::is_archive_or_inner_dir(&expanded))
     })
     .await
     .map_err(|e| ApiError::new("THREAD", e.to_string()))?;
-    Ok(is_dir)
+    is_dir
 }
 
 #[tauri::command]
