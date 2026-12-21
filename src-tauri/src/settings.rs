@@ -390,6 +390,8 @@ const LIST_TIME_MIN: u32 = 84;
 const DRIVE_CAPACITY_MIN: u32 = 120;
 const DRIVE_FREE_MIN: u32 = 56;
 const LIST_COL_MAX: u32 = 480;
+/// The name column holds full folder names, which can exceed the viewport width.
+const NAME_COL_MAX: u32 = 4096;
 /// The name column may be dragged narrower than a file name is long, but not past this.
 const NAME_COL_MIN: u32 = 140;
 
@@ -453,7 +455,7 @@ fn sanitize_name_col(value: u32) -> u32 {
     if value == 0 {
         0
     } else {
-        value.clamp(NAME_COL_MIN, LIST_COL_MAX)
+        value.clamp(NAME_COL_MIN, NAME_COL_MAX)
     }
 }
 
@@ -1727,7 +1729,7 @@ mod tests {
         assert_eq!(legacy.list_name_width, 0);
         let parsed: FileSettings = toml_edit::de::from_str("list_name_width = 260").unwrap();
         assert_eq!(Settings::from(parsed).normalize().list_name_width, 260);
-        for (bad, want) in [(1u32, 140u32), (139, 140), (481, 480), (u32::MAX, 480)] {
+        for (bad, want) in [(1u32, 140u32), (139, 140), (481, 481), (4097, 4096), (u32::MAX, 4096)] {
             let got = Settings {
                 list_name_width: bad,
                 ..Settings::default()

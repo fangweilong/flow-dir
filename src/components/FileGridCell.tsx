@@ -89,7 +89,7 @@ export function FileGridCell({
       className={`flex min-w-0 cursor-default select-none overflow-hidden rounded ${
         isSelected ? 'bg-sel' : 'hover:bg-surface-3'
       } ${mode === 'list' ? 'items-center gap-1.5 px-1.5' : 'flex-col items-center gap-1 px-1 pt-2'}`}
-      title={stateTitle || entry.name}
+      title={stateTitle ? `${entry.name} · ${stateTitle}` : entry.name}
     >
       <span className={`relative shrink-0 ${thumb ? 'flex items-center justify-center' : ''}`}>
         <FileIcon

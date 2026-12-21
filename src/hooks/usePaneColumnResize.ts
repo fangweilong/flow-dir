@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { DEFAULT_SETTINGS } from '../persist'
 
 export type ColKey = 'size' | 'type' | 'time' | 'capacity' | 'free'
+export type FileColKey = 'name' | 'size' | 'type' | 'time'
 
 export const MIN_COL_SIZE = 56
 export const MIN_COL_TIME = 120
@@ -10,6 +11,8 @@ export const MIN_DRIVE_FREE = 56
 export const DRIVE_TYPE_COL = 72
 export const MIN_COL_TYPE = 56
 export const MAX_COL_WIDTH = 480
+/** Long folder names can exceed the viewport, so the name column has its own ceiling. */
+export const MAX_NAME_COL_WIDTH = 4096
 export const MIN_COL_NAME = 140
 export const MIN_WIDTH_FILTER = 420
 
@@ -26,7 +29,6 @@ export interface UsePaneColumnResizeOptions {
   colDriveFree: number
   listNameWidth: number
   headerRef: React.RefObject<HTMLDivElement | null>
-  scrollRef: React.RefObject<HTMLDivElement | null>
   onFocusPane: () => void
   onColWidths: (size: number, time: number, type: number, capacity: number, free: number) => void
   onListNameWidth: (width: number) => void
@@ -45,7 +47,6 @@ export function usePaneColumnResize({
   colDriveFree,
   listNameWidth,
   headerRef,
-  scrollRef,
   onFocusPane,
   onColWidths,
   onListNameWidth,
@@ -220,39 +221,99 @@ export function usePaneColumnResize({
     )
   }
 
-  const startNameDrag = (ev: React.PointerEvent<HTMLSpanElement>) => {
+  /** Width of the name column as currently painted, before any live drag draft. */
+  const renderedNameWidth = (): number => {
+    const maxName = MAX_NAME_COL_WIDTH * listScale
+    if (listNameWidth > 0) {
+      return Math.min(maxName, Math.max(nameMin, Math.round(listNameWidth * listScale)))
+    }
+    const head = headerRef.current?.firstElementChild as HTMLElement | null
+    const measured = head ? Math.round(head.getBoundingClientRect().width) : 0
+    return Math.min(maxName, Math.max(nameMin, measured || nameMin))
+  }
+
+  /**
+   * Drags a file column's right border. The border resizes that column itself so it stays
+   * under the pointer, extending the list past the pane (horizontal scroll) when needed.
+   * While the name column is in fill mode it is frozen to its rendered width first;
+   * otherwise `1fr` would absorb every other column's change and pin the border in place.
+   */
+  const startFileColDrag = (key: FileColKey, ev: React.PointerEvent<HTMLSpanElement>) => {
     ev.preventDefault()
     ev.stopPropagation()
     onFocusPane()
     const startX = ev.clientX
-    const head = headerRef.current?.firstElementChild as HTMLElement | null
-    const startName = nameWidth || Math.max(nameMin, Math.round(head?.getBoundingClientRect().width ?? nameMin))
-    const paneWidth = scrollRef.current?.clientWidth ?? width
-    // The backend clamps `list_name_width` to MAX_COL_WIDTH; letting the drag exceed it
-    // silently shrank the column again on the next settings load.
-    const maxName = Math.max(
-      startName,
-      Math.min(MAX_COL_WIDTH * listScale, paneWidth - columnsWidth - 6),
-    )
+    const filling = listNameWidth <= 0
+    const startName = renderedNameWidth()
+    const rendered: Record<Exclude<FileColKey, 'name'>, number> = {
+      size: sizeCol,
+      type: typeCol,
+      time: timeCol,
+    }
+    const stored: Record<Exclude<FileColKey, 'name'>, number> = {
+      size: colSize,
+      type: colType,
+      time: colTime,
+    }
+    const floors: Record<Exclude<FileColKey, 'name'>, number> = {
+      size: MIN_COL_SIZE,
+      type: MIN_COL_TYPE,
+      time: MIN_COL_TIME,
+    }
     let next = startName
     let moved = false
     const move = (e: PointerEvent) => {
-      next = Math.min(maxName, Math.max(nameMin, startName + (e.clientX - startX)))
-      if (Math.abs(e.clientX - startX) > 1) moved = true
-      setNameDraft(next)
+      const dx = e.clientX - startX
+      if (Math.abs(dx) > 1) moved = true
+      if (key === 'name') {
+        next = Math.min(MAX_NAME_COL_WIDTH * listScale, Math.max(nameMin, startName + dx))
+        setNameDraft(next)
+        return
+      }
+      next = Math.min(
+        MAX_COL_WIDTH,
+        Math.max(floors[key], rendered[key] / listScale + dx / listScale),
+      )
+      setDraft({
+        size: key === 'size' ? next : stored.size,
+        type: key === 'type' ? next : stored.type,
+        time: key === 'time' ? next : stored.time,
+        capacity: colDriveCapacity,
+        free: colDriveFree,
+      })
+      if (filling) setNameDraft(startName)
     }
-    const end = () => {
+    function detach() {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', end)
-      window.removeEventListener('pointercancel', end)
+      window.removeEventListener('pointercancel', cancel)
+    }
+    function end() {
+      detach()
+      setDraft(null)
       setNameDraft(null)
       if (!moved) return
-      const filled = next >= maxName - 1
-      onListNameWidth(filled ? 0 : Math.round(next / listScale))
+      if (key === 'name') {
+        onListNameWidth(Math.round(next / listScale))
+        return
+      }
+      if (filling) onListNameWidth(Math.round(startName / listScale))
+      onColWidths(
+        Math.round(key === 'size' ? next : stored.size),
+        Math.round(key === 'type' ? next : stored.type),
+        Math.round(key === 'time' ? next : stored.time),
+        colDriveCapacity,
+        colDriveFree,
+      )
+    }
+    function cancel() {
+      detach()
+      setDraft(null)
+      setNameDraft(null)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', end)
-    window.addEventListener('pointercancel', end)
+    window.addEventListener('pointercancel', cancel)
   }
 
   return {
@@ -278,7 +339,7 @@ export function usePaneColumnResize({
     driveGrid,
     grid,
     startColDrag,
+    startFileColDrag,
     resetCol,
-    startNameDrag,
   }
 }

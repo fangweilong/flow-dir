@@ -31,13 +31,17 @@ export function HeaderCell({
   )
 }
 
-/** Hit area on a column's left edge: drag resizes it, double-click restores the default. */
+/** Hit area on a column border: drag resizes the column on that side, double-click resets it. */
 export function ColDivider({
   label,
+  title,
+  side = 'left',
   onPointerDown,
   onDoubleClick,
 }: {
   label: string
+  title?: string
+  side?: 'left' | 'right'
   onPointerDown: (ev: React.PointerEvent<HTMLSpanElement>) => void
   onDoubleClick: () => void
 }) {
@@ -46,9 +50,12 @@ export function ColDivider({
       role="separator"
       aria-orientation="vertical"
       aria-label={label}
+      title={title}
       onPointerDown={onPointerDown}
       onDoubleClick={onDoubleClick}
-      className="absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize touch-none select-none hover:bg-accent-soft/60 active:bg-accent"
+      className={`absolute inset-y-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-accent-soft/60 active:bg-accent ${
+        side === 'right' ? 'right-0 translate-x-1/2' : 'left-0 -translate-x-1/2'
+      }`}
     />
   )
 }

@@ -297,7 +297,6 @@ export function PaneView({
   const rowHeight = Math.max(Math.round(ROW_H * listScale), iconPx + 8)
   const headerHeight = Math.round(HEADER_H * listScale)
   const {
-    nameWidth,
     listMinWidth,
     listSpan,
     showSize,
@@ -309,8 +308,8 @@ export function PaneView({
     driveGrid,
     grid,
     startColDrag,
+    startFileColDrag,
     resetCol,
-    startNameDrag,
   } = usePaneColumnResize({
     width,
     listScale,
@@ -324,7 +323,6 @@ export function PaneView({
     colDriveFree,
     listNameWidth,
     headerRef,
-    scrollRef,
     onFocusPane,
     onColWidths,
     onListNameWidth,
@@ -581,10 +579,8 @@ export function PaneView({
           height={headerHeight}
           gutter={gutter}
           headerRef={headerRef}
-          nameWidth={nameWidth}
-          startColDrag={startColDrag}
+          startFileColDrag={startFileColDrag}
           resetCol={resetCol}
-          startNameDrag={startNameDrag}
           onResetNameWidth={() => onListNameWidth(0)}
         />
       )}

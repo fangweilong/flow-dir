@@ -70,6 +70,7 @@ export function FileTableRow({
   const dir = isDir(entry.attrs)
   const fullPath = entryPath(tabPath, entry)
   const stateTitle = entryStateTitle(entry.name, entry.attrs, t)
+  const nameTitle = stateTitle ? `${entry.name} · ${stateTitle}` : entry.name
   const stateTone = entryStateTone(entry.name, entry.attrs)
   const nameTone = stateTone || (dir ? 'text-fg-strong' : '')
   const rule = colorRuleFor(entry.name, dir, colorRules)
@@ -106,7 +107,7 @@ export function FileTableRow({
       }`}
       style={{ height: rowHeight, transform: `translateY(${startOffset}px)`, gridTemplateColumns: grid }}
     >
-      <div className="flex min-w-0 items-center gap-1.5 pl-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 pl-1.5" title={nameTitle}>
         <span className="relative shrink-0">
           <FileIcon name={entry.name} dir={dir} path={fullPath} scale={listScale} size={iconPx} />
           <EntryStateBadges name={entry.name} attrs={entry.attrs} t={t} />
@@ -115,7 +116,6 @@ export function FileTableRow({
         <span
           className={`truncate ${dir ? 'font-medium' : ''} ${nameTone} ${rule?.background ? 'rounded px-1' : ''}`}
           style={ruleStyle}
-          title={stateTitle || undefined}
         >
           {entry.name}
         </span>
