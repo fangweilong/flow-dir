@@ -44,11 +44,13 @@ export function ColumnsSection({
 
 export function GraphicsSection({
   settings,
+  restartPending,
   onChange,
   t,
   visible,
 }: {
   settings: Settings
+  restartPending: boolean
   onChange: (next: Settings) => void
   t: Translate
   visible: boolean
@@ -67,17 +69,29 @@ export function GraphicsSection({
           onChange={(value) => onChange({ ...settings, gpuAccel: value })}
         />
         <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
-          <span className="text-[0.65625rem] text-muted-2">{t('settings.gpuRestartHint')}</span>
+          <span
+            className={`text-[0.65625rem] ${
+              restartPending ? 'text-warning-strong dark:text-warning-soft' : 'text-muted-2'
+            }`}
+          >
+            {restartPending ? t('settings.gpuRestartPending') : t('settings.gpuRestartHint')}
+          </span>
           <button
             type="button"
+            disabled={!restartPending}
             onClick={() => {
+              if (!restartPending) return
               setRestartFailed(false)
               // Restarting after a failed write would silently drop the change.
               void settingsSave(settings)
                 .then(() => restartApp())
                 .catch(() => setRestartFailed(true))
             }}
-            className="shrink-0 rounded-md border border-line px-2 py-1 text-[0.6875rem] text-fg hover:bg-surface-3"
+            className={`shrink-0 rounded-md px-2 py-1 text-[0.6875rem] ${
+              restartPending
+                ? 'bg-accent-strong font-medium text-white hover:bg-accent'
+                : 'cursor-not-allowed border border-line text-muted-2 opacity-50'
+            }`}
           >
             {t('settings.restartNow')}
           </button>

@@ -150,6 +150,7 @@ export default function App() {
 
   const {
     settings,
+    restartPending,
     updateSettings,
     flushSettings,
     setColWidths,
@@ -712,6 +713,7 @@ export default function App() {
         lang={lang}
         t={t}
         settings={settings}
+        restartPending={restartPending}
         updateSettings={updateSettings}
         activePane={activePane}
         focusList={focusList}

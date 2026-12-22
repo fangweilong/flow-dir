@@ -22,6 +22,7 @@ import { AboutSection, DependenciesSection } from './components/settings/AboutSe
 
 type Props = {
   settings: Settings
+  restartPending: boolean
   lang: Lang
   onChange: (next: Settings) => void
   /** Opens a folder inside FlowDir itself; the settings modal closes first. */
@@ -29,7 +30,7 @@ type Props = {
   onClose: () => void
 }
 
-export function SettingsModal({ settings, lang, onChange, onOpenLocation, onClose }: Props) {
+export function SettingsModal({ settings, restartPending, lang, onChange, onOpenLocation, onClose }: Props) {
   const t = makeT(lang)
   const panelRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -103,6 +104,7 @@ export function SettingsModal({ settings, lang, onChange, onOpenLocation, onClos
       t('settings.reclaimMemory'),
       t('settings.reclaimMemoryHint'),
       t('settings.restartNow'),
+      t('settings.gpuRestartPending'),
     ].join(' '),
     colors: [
       t('settings.colorRules'),
@@ -329,6 +331,7 @@ export function SettingsModal({ settings, lang, onChange, onOpenLocation, onClos
 
             <GraphicsSection
               settings={settings}
+              restartPending={restartPending}
               onChange={onChange}
               t={t}
               visible={isSectionVisible('general')}

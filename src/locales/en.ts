@@ -213,6 +213,8 @@ export const en: Record<BaseKey, string> = {
   'settings.reclaimMemory': 'Reclaim memory on minimize',
   'settings.reclaimMemoryHint': 'Suspends rendering and trims the working set while minimized; keep off if long minimize causes hangs',
   'settings.gpuRestartHint': 'Takes effect after a restart',
+  'settings.gpuRestartPending': 'GPU acceleration changed; restart to apply',
+  'settings.restartPendingToast': 'GPU acceleration changed; restart FlowDir to apply',
   'settings.saveFailed': 'Settings were not saved; restart cancelled',
   'settings.restartNow': 'Restart now',
   'settings.quickAccess': 'Quick access',

@@ -69,6 +69,7 @@ export interface ModalContainerProps {
   lang: Lang
   t: Translate
   settings: Settings
+  restartPending: boolean
   updateSettings: (next: Settings) => void
   activePane: PaneState | undefined
   focusList: (paneId: string) => void
@@ -130,6 +131,7 @@ export function ModalContainer({
   lang,
   t,
   settings,
+  restartPending,
   updateSettings,
   activePane,
   focusList,
@@ -454,10 +456,12 @@ export function ModalContainer({
         {settingsOpen && (
           <SettingsModal
             settings={settings}
+            restartPending={restartPending}
             lang={lang}
             onChange={updateSettings}
             onOpenLocation={openInApp}
             onClose={() => {
+              if (restartPending) showToast(t('settings.restartPendingToast'))
               setSettingsOpen(false)
               if (activePane) focusList(activePane.id)
             }}

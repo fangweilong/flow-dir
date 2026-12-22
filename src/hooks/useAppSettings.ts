@@ -24,8 +24,8 @@ import {
   clampRegionFontSize,
   fontStack,
 } from '../fonts'
-import { DEFAULT_SETTINGS, fromSnapshot } from '../persist'
-import type { Settings } from '../persist'
+import { DEFAULT_SETTINGS, RESTART_SETTING_KEYS, fromSnapshot } from '../persist'
+import type { RestartSettingKey, Settings } from '../persist'
 import { themeIsDark } from '../themes'
 import { applyIconTheme } from '../iconThemes'
 import { adoptIds, createWorkspace } from '../workspace'
@@ -79,6 +79,12 @@ export function useAppSettings({
   // dropping them would lose the user's first toggles.
   const earlyPatch = useRef<Partial<Settings>>({})
   const lastSaveError = useRef(0)
+  // Values the running process loaded at launch; restart-only settings are compared
+  // against these so the restart action only lights up when something actually differs.
+  const [startupRestartValues, setStartupRestartValues] = useState<Pick<
+    Settings,
+    RestartSettingKey
+  > | null>(null)
   const [updateAvailable, setUpdateAvailable] = useState<string | null>(null)
   const notifiedUpdate = useRef<string | null>(null)
   const bootstrappedRef = useRef(false)
@@ -249,6 +255,11 @@ export function useAppSettings({
         toast(makeT(merged.language)('toast.layoutUnreadable'))
       }
       setSettings(merged)
+      // Capture before the bootstrap merge applies `early` changes: the running process
+      // still holds the value loaded from disk, not edits made while loading.
+      setStartupRestartValues({
+        gpuAccel: savedSettings.value.gpuAccel,
+      })
       // `previewOpen` is applied by `usePreviewController`'s own effect from `settings`.
       // Writing it through `setPreviewOpen` here used a controller that still held
       // DEFAULT_SETTINGS, so launching with the panel closed saved every settings field
@@ -369,8 +380,13 @@ export function useAppSettings({
     }
   }, [settingsRef, showToast])
 
+  const restartPending =
+    startupRestartValues !== null &&
+    RESTART_SETTING_KEYS.some((key) => settings[key] !== startupRestartValues[key])
+
   return {
     settings,
+    restartPending,
     setSettings,
     settingsRef,
     updateSettings,

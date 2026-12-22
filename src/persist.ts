@@ -41,6 +41,14 @@ export type WebdavConnection = {
   insecureTls: boolean
 }
 
+/**
+ * Settings the backend reads only at startup (see `src-tauri/src/settings.rs` and
+ * `main.rs`); changing them has no effect until FlowDir restarts.
+ */
+export const RESTART_SETTING_KEYS = ['gpuAccel'] as const
+
+export type RestartSettingKey = (typeof RESTART_SETTING_KEYS)[number]
+
 export type Settings = {
   language: Lang
   theme: Theme
